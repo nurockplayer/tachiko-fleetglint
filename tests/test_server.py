@@ -265,6 +265,49 @@ class RecordRedactionTest(unittest.TestCase):
                     self.assertEqual(entry["reason"], reason)
                     self.assertEqual(entry["excerpt"], expected)
 
+    def test_quarantine_redacts_decoded_tokens_and_cutoff_prefixes(self):
+        github = "ghp_" + "Ab3" * 12
+        google = "AIza" + "Xy7z9" * 7
+        header_token = "synthetic-bearer-value"
+        prefix = '{"v": 2, "summary": "'
+        suffix = '"}'
+        escaped_github = r"\u0067" + github[1:]
+        escaped_google = r"\u0041" + google[1:]
+        cases = [
+            (prefix + "keep " + spelling + " tail" + suffix,
+             prefix + "keep [redacted] tail" + suffix, (token, spelling))
+            for token, spelling in ((github, escaped_github), (google, escaped_google))
+        ]
+        for token, visible in ((google, 38), (github, 18)):
+            padded = prefix + "x" * (ingest._EXCERPT_BYTES - len(prefix) - visible - 1) + " "
+            cases.append((padded + token + suffix, padded + "[redacted]", (token[:4],)))
+        header = prefix + "Authorization: Bearer "
+        for separator in (r"\u0020", r"\\u0020"):
+            tail = separator + "request_id=27" + suffix
+            cases.append((header + header_token + tail, header + "[redacted]" + tail, (header_token,)))
+        pem_payload = "synthetic-private-key-body"
+        pem = rf"-----BEGIN PRIVATE KEY-----\n{pem_payload}\n-----END PRIVATE KEY-----"
+        cases.append((prefix + "keep " + pem + " tail" + suffix,
+                      prefix + "keep [redacted] tail" + suffix, (pem_payload,)))
+
+        with self.segment.open("ab") as stream:
+            for line, _, _ in cases:
+                stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        board = json.loads(self.get_body("/api/board"))
+        opaque_id = board["sources"][0]["source_id"]
+        for source_id in (opaque_id, self.identity["source_id"]):
+            body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+            excerpts = json.loads(body)["quarantine"]
+            self.assertEqual(len(excerpts), len(cases) + 1)
+            for (_, expected, forms), entry in zip(reversed(cases), excerpts):
+                with self.subTest(source_id=source_id, forms=forms):
+                    for form in forms:
+                        self.assertNotIn(form.encode(), body)
+                        self.assertNotIn(json.dumps(form)[1:-1].encode(), body)
+                    self.assertEqual(entry["excerpt"], expected)
+
 
 class ServerTest(unittest.TestCase):
     @classmethod
