@@ -309,6 +309,34 @@ class RecordRedactionTest(unittest.TestCase):
                     self.assertEqual(entry["excerpt"], expected)
 
 
+    def test_quarantine_redacts_tokens_after_literal_backslash(self):
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}, clear=True))
+        npm = "npm_" + "Cd4" * 12
+        github = "ghp_" + "Ab3" * 12
+        google = "AIza" + "Xy7z9" * 7
+        prefix = r'{"v": 2, "summary": "keep \\'
+        suffix = ' tail"}'
+        cases = [(prefix + token + suffix, prefix + "[redacted]" + suffix)
+                 for token in (npm, github, google, r"\u006e" + npm[1:])]
+        padding = "x" * (ingest._EXCERPT_BYTES - len(prefix) - 12)
+        padded = prefix.replace("keep ", "keep " + padding)
+        cases.append((padded + npm + suffix, padded + "[redacted]"))
+
+        with self.segment.open("ab") as stream:
+            for line, _ in cases:
+                stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        source_id = urllib.parse.quote(self.identity["source_id"])
+        body = self.get_body(f"/api/sources/{source_id}/quarantine")
+        entries = json.loads(body)["quarantine"]
+        self.assertEqual(len(entries), len(cases) + 1)
+        for index, ((_, expected), entry) in enumerate(zip(reversed(cases), entries)):
+            with self.subTest(case=index):
+                self.assertEqual(entry["reason"], "unsupported_version")
+                self.assertEqual(entry["excerpt"], expected)
+
+
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -90,13 +90,17 @@ def json_excerpt(text, values, limit):
         # An environment value can itself contain literal JSON escape sequences.
         if pattern is not None:
             spans.extend((offsets[m.start()], offsets[m.end()]) for m in pattern.finditer(decoded))
-        cutoff_ends = ()
+        # Another decoding pass can consume the first character of a token.
+        for detector in _TOKEN_SHAPES:
+            spans.extend((offsets[m.start()], offsets[m.end()]) for m in detector.finditer(decoded))
         if at_cutoff:
             # The byte cutoff can leave an incomplete UTF-8 character or JSON escape.
             incomplete = _INCOMPLETE_ESCAPE.search(decoded)
             cutoff_ends = (len(decoded), incomplete.start()) if incomplete else (len(decoded),)
             for end in cutoff_ends:
                 spans.extend((offsets[start], len(text)) for start in _credential_prefix_starts(decoded, values, end))
+                if match := _CUTOFF_TOKEN.search(decoded, 0, end):
+                    spans.append((offsets[match.start()], len(text)))
         parts = []
         next_offsets = [0]
         end = 0
@@ -114,13 +118,9 @@ def json_excerpt(text, values, limit):
         decoded = "".join(parts)
         offsets = next_offsets
 
-    # Decoded separators determine where the token ends. Map only that span back.
-    for detector in (*_TOKEN_SHAPES, _EXCERPT_PEM):
-        spans.extend((offsets[m.start()], offsets[m.end()]) for m in detector.finditer(decoded))
+    spans.extend((offsets[m.start()], offsets[m.end()]) for m in _EXCERPT_PEM.finditer(decoded))
+    # Decoded separators determine where the Authorization value ends.
     spans.extend((offsets[m.start(2)], offsets[m.end(2)]) for m in _EXCERPT_AUTHORIZATION.finditer(decoded))
-    for end in cutoff_ends:
-        if match := _CUTOFF_TOKEN.search(decoded, 0, end):
-            spans.append((offsets[match.start()], len(text)))
 
     parts = []
     end = 0
