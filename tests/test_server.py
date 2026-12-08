@@ -196,26 +196,47 @@ class RecordRedactionTest(unittest.TestCase):
                 status, _, _ = request(self.port, path=path)
                 self.assertEqual(status, 404)
 
-    def test_quarantine_redacts_json_escaped_credential(self):
-        credential = 'synthetic"quote\\backslash'
+    def test_quarantine_redacts_every_json_spelling_of_credential(self):
+        credential = 'synthetic"quote\\backslash&<>/雪🐙'
         self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_OTHER_API_KEY": credential}))
+        python_ascii = json.dumps(credential)[1:-1]
+        python_unicode = json.dumps(credential, ensure_ascii=False)[1:-1]
+        go = python_unicode.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+        utf16 = credential.encode("utf-16-be")
+        all_unicode = "".join(f"\\u{int.from_bytes(utf16[i:i + 2], 'big'):04x}"
+                              for i in range(0, len(utf16), 2))
+        mixed_hex = all_unicode.replace(r"\ud83d\udc19", r"\uD83d\udC19")
+        prefix = json.dumps({**self.identity, "v": 2})[:-1] + r', "summary": "keep\/this '
+        redacted_prefix = prefix.replace(self.secret, "[redacted]")
+        suffix = r' tail\u0021"}'
+        cases = [
+            (label, prefix + spelling + suffix, "unsupported_version", redacted_prefix + "[redacted]" + suffix)
+            for label, spelling in (
+                ("Python ASCII", python_ascii), ("Python Unicode", python_unicode), ("Go", go),
+                ("all Unicode escapes", all_unicode), ("mixed hex", mixed_hex),
+                ("escaped slash", python_unicode.replace("/", r"\/")),
+            )
+        ]
+        cases.append(("literal", f"{{keep {credential} tail", "invalid_json", "{keep [redacted] tail"))
+        padding = "x" * (ingest._EXCERPT_BYTES - len(prefix + mixed_hex) - 4)
+        cases.append(("truncated escape", prefix + mixed_hex + padding + r'\u0021"}', "unsupported_version",
+                      redacted_prefix + "[redacted]" + padding + r"\u00"))
         with self.segment.open("ab") as stream:
-            line = json.dumps({**self.identity, "v": 2, "summary": credential})
-            stream.write((line + "\n").encode())
+            for _, line, _, _ in cases:
+                stream.write((line + "\n").encode())
         self.ingestor.scan_roots()
 
         board = json.loads(self.get_body("/api/board"))
         token = board["sources"][0]["source_id"]
         self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
-        escaped = json.dumps(credential)[1:-1]
         for source_id in (token, self.identity["source_id"]):
-            with self.subTest(source_id=source_id):
-                body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
-                for form in (credential, escaped, json.dumps(escaped)[1:-1]):
-                    self.assertNotIn(form.encode(), body)
-                entry = json.loads(body)["quarantine"][0]
-                self.assertEqual(entry["reason"], "unsupported_version")
-                self.assertEqual(json.loads(entry["excerpt"])["summary"], "[redacted]")
+            body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+            entries = json.loads(body)["quarantine"]
+            self.assertEqual(len(entries), len(cases) + 1)
+            for (label, _, reason, expected), entry in zip(reversed(cases), entries):
+                with self.subTest(source_id=source_id, spelling=label):
+                    self.assertEqual(entry["reason"], reason)
+                    self.assertEqual(entry["excerpt"], expected)
 
 
 class ServerTest(unittest.TestCase):

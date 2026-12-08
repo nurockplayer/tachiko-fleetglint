@@ -4,6 +4,7 @@ Ported from tachiko-harness share/redact.py (same author): credential-named envi
 values, token shapes and whole PEM private-key blocks become "[redacted]".
 """
 import hmac
+import json
 import os
 import re
 from functools import lru_cache
@@ -13,6 +14,10 @@ REPLACEMENT = "[redacted]"
 NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY$|CREDENTIAL|AUTH", re.I)
 BEGIN_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 END_KEY = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+_JSON_ESCAPE = re.compile(
+    r"\\u(?i:d[89ab][0-9a-f]{2})\\u(?i:d[c-f][0-9a-f]{2})"
+    r'|\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])'
+)
 SHAPES = (
     (re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"), REPLACEMENT),
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), REPLACEMENT),
@@ -35,7 +40,13 @@ def redact(text, env=None):
 
 
 def with_credentials(text, values):
-    text, count = _redact_pem(text)
+    text, pem_count = _redact_pem(text)
+    text, count = _redact_text(text, values)
+    return text, pem_count + count
+
+
+def _redact_text(text, values):
+    count = 0
     for value in values:
         text, replaced = re.subn(re.escape(value), REPLACEMENT, text)
         count += replaced
@@ -43,6 +54,29 @@ def with_credentials(text, values):
         text, replaced = pattern.subn(replacement, text)
         count += replaced
     return text, count
+
+
+def json_excerpt(text, values):
+    """Redact credentials in a possibly incomplete JSON excerpt, preserving its spelling."""
+    text, _ = _redact_pem(text)
+    if values and "\\" in text:
+        decoded = []
+        offsets = [0]
+        end = 0
+        # Map decoded character boundaries back to the untouched excerpt.
+        for escape in _JSON_ESCAPE.finditer(text):
+            decoded.append(text[end:escape.start()])
+            offsets.extend(range(end + 1, escape.start() + 1))
+            decoded.append(json.loads(f'"{escape[0]}"'))
+            end = escape.end()
+            offsets.append(end)
+        decoded.append(text[end:])
+        offsets.extend(range(end + 1, len(text) + 1))
+        pattern = "|".join(re.escape(value) for value in values)
+        for match in reversed(list(re.finditer(pattern, "".join(decoded)))):
+            start, end = offsets[match.start()], offsets[match.end()]
+            text = text[:start] + REPLACEMENT + text[end:]
+    return _redact_text(text, values)[0]
 
 
 def credential_values(env=None):

@@ -563,13 +563,10 @@ class QueryBackend:
             if store.get_source(conn, source_id) is None:
                 return None
             credentials = redact.credential_values()
-            escaped = {json.dumps(value, ensure_ascii=ascii_only)[1:-1]
-                       for value in credentials for ascii_only in (True, False)}
-            excerpt_credentials = sorted(escaped.union(credentials), key=len, reverse=True)
             return [{
                 "position": f"{row['seq']:010d}:{row['byte_offset']}",
                 "reason": _text(row["reason"]),
-                "excerpt": redact.with_credentials(row["excerpt"], excerpt_credentials)[0],
+                "excerpt": redact.json_excerpt(row["excerpt"], credentials),
             } for row in store.quarantine_for(conn, source_id, QUARANTINE_LIMIT)]
         finally:
             conn.close()
