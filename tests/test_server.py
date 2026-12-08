@@ -128,7 +128,7 @@ def request(port, method="GET", path="/", headers=None, host=None):
 
 class RecordRedactionTest(unittest.TestCase):
     secret = "fleetglint-issue153-synthetic"
-    identity = {"type": "job", "source_id": "work@mbp", "id": secret}
+    identity = {"type": "job", "source_id": f"work@{secret}", "id": secret}
 
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}))
@@ -137,11 +137,13 @@ class RecordRedactionTest(unittest.TestCase):
         cfg.roots = [directory / "sources"]
         cfg.db_path = directory / "db.sqlite"
         cfg.harness.enabled = cfg.claude_code.enabled = cfg.codex.enabled = "false"
-        emit.append_record({
+        segment = emit.append_record({
             **self.identity, "v": 1, "state": "running", "updated_at": NOW.isoformat(),
             "started_at": NOW.isoformat(), "command_summary": "test", "summary": self.secret,
             self.secret: self.secret, "[redacted]": "keep this field",
         }, cfg.roots[0])
+        with segment.open("ab") as stream:
+            stream.write(f"{{{self.secret}\n".encode())
         conn = store.open_db(cfg.db_path)
         self.addCleanup(conn.close)
         ingest.Ingestor(conn, cfg, clock=lambda: NOW).scan_roots()
@@ -173,6 +175,25 @@ class RecordRedactionTest(unittest.TestCase):
         detail = json.loads(self.get_body("/api/record?" + urllib.parse.urlencode(ref)))
         self.assertEqual(detail["record"]["ref"], ref)
         self.assertEqual(detail["full"]["[redacted]"], "keep this field")
+
+    def test_board_source_opens_redacted_quarantine(self):
+        board = json.loads(self.get_body("/api/board"))
+        source = board["sources"][0]
+        token = source["source_id"]
+        self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
+        self.assertEqual(source["quarantine_count"], 1)
+        body = self.get_body(f"/api/sources/{urllib.parse.quote(token)}/quarantine")
+        self.assertNotIn(self.secret.encode(), body)
+        data = json.loads(body)
+        self.assertEqual(data["source_id"], token)
+        self.assertEqual(len(data["quarantine"]), 1)
+        self.assertEqual(data["quarantine"][0]["excerpt"], "{[redacted]")
+
+        for invalid in ("[redacted:0]", "[redacted:bogus]"):
+            with self.subTest(token=invalid):
+                path = f"/api/sources/{urllib.parse.quote(invalid)}/quarantine"
+                status, _, _ = request(self.port, path=path)
+                self.assertEqual(status, 404)
 
 
 class ServerTest(unittest.TestCase):

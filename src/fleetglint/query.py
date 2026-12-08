@@ -559,6 +559,7 @@ class QueryBackend:
         if conn is None:
             return None
         try:
+            source_id = _TOKENS.resolve(source_id)
             if store.get_source(conn, source_id) is None:
                 return None
             return [{
