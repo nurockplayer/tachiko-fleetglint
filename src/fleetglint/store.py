@@ -404,6 +404,7 @@ def delete_record(conn, source_id, type, id):
 # --- quarantine -------------------------------------------------------------
 
 QUARANTINE_LIMIT = 1000
+QUARANTINE_EXCERPT_LIMIT = 1024
 
 
 def add_quarantine(conn, source_id, seq, byte_offset, reason, detail, excerpt, at):

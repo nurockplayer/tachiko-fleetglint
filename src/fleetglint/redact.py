@@ -4,6 +4,7 @@ Ported from tachiko-harness share/redact.py (same author): credential-named envi
 values, token shapes and whole PEM private-key blocks become "[redacted]".
 """
 import hmac
+import json
 import os
 import re
 from functools import lru_cache
@@ -13,20 +14,50 @@ REPLACEMENT = "[redacted]"
 NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY$|CREDENTIAL|AUTH", re.I)
 BEGIN_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 END_KEY = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
-SHAPES = (
-    (re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"), REPLACEMENT),
-    (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), REPLACEMENT),
-    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), REPLACEMENT),
-    (re.compile(r"sk-[A-Za-z0-9_-]{20,}"), REPLACEMENT),
-    (re.compile(r"AIza[0-9A-Za-z_-]{35}"), REPLACEMENT),
-    (re.compile(r"npm_[A-Za-z0-9]{36}"), REPLACEMENT),
-    (re.compile(r"AKIA[0-9A-Z]{16}"), REPLACEMENT),
-    (re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"), REPLACEMENT),
-    (re.compile(r"glpat-[A-Za-z0-9_-]{20,}"), REPLACEMENT),
-    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), REPLACEMENT),
-    (re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"), r"\1" + REPLACEMENT),
-    (re.compile(r"(?i)(authorization:\s*basic\s+)\S+"), r"\1" + REPLACEMENT),
+_JSON_ESCAPE = re.compile(
+    r"\\u(?i:d[89ab][0-9a-f]{2})\\u(?i:d[c-f][0-9a-f]{2})"
+    r'|\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])'
 )
+_INCOMPLETE_ESCAPE = re.compile(r"[\ud800-\udbff]?(?:\\(?:u[0-9a-fA-F]{0,3})?|\ufffd)\Z|[\ud800-\udbff]\Z")
+# Header whitespace may fold onto an indented continuation line, never onto the next header.
+_HEADER_SPACE = r"(?:[ \t]|\r?\n[ \t])"
+# The value is never the next Authorization field name; that header is matched on its own.
+_AUTHORIZATION_PREFIX = rf"(?i)(authorization:{_HEADER_SPACE}*(?:bearer|basic){_HEADER_SPACE}+)(?!authorization:)"
+_EXCERPT_AUTHORIZATION = re.compile(_AUTHORIZATION_PREFIX + r'([^\s"]+)')
+_EXCERPT_PEM = re.compile(
+    rf"{BEGIN_KEY.pattern}.*?(?:{END_KEY.pattern}|\Z)"
+    rf"|\A(?:(?!{BEGIN_KEY.pattern}).)*?{END_KEY.pattern}", re.S,
+)
+_TOKEN_PARTS = (
+    (*"sk-ant-", r"[A-Za-z0-9_-]{20,}"),
+    (*"gh", "[pousr]", "_", r"[A-Za-z0-9]{20,}"),
+    (*"github_pat_", r"[A-Za-z0-9_]{20,}"),
+    (*"sk-", r"[A-Za-z0-9_-]{20,}"),
+    (*"AIza", r"[0-9A-Za-z_-]{35}"),
+    (*"npm_", r"[A-Za-z0-9]{36}"),
+    (*"AKIA", r"[0-9A-Z]{16}"),
+    (*"xox", "[abprs]", "-", r"[A-Za-z0-9-]{10,}"),
+    (*"glpat-", r"[A-Za-z0-9_-]{20,}"),
+    (*"eyJ", r"[A-Za-z0-9_-]{8,}", r"\.", *"eyJ", r"[A-Za-z0-9_-]{8,}",
+     r"\.", r"[A-Za-z0-9_-]{8,}"),
+)
+_TOKEN_SHAPES = tuple(re.compile("".join(parts)) for parts in _TOKEN_PARTS)
+SHAPES = tuple((pattern, REPLACEMENT) for pattern in _TOKEN_SHAPES) + (
+    (re.compile(_AUTHORIZATION_PREFIX + r"\S+"), r"\1" + REPLACEMENT),
+)
+
+
+def _cutoff_shape(parts):
+    # The cut can fall between regex atoms or inside a repeated character class.
+    suffix = ""
+    for part in reversed(parts):
+        part = re.sub(r"\{(\d+)\}", r"{0,\1}", part)
+        part = re.sub(r"\{\d+,\}", "{0,}", part)
+        suffix = f"(?:{part}{suffix})?"
+    return suffix
+
+
+_CUTOFF_TOKEN = re.compile(r"(?=.{4})(?:" + "|".join(map(_cutoff_shape, _TOKEN_PARTS)) + r")\Z")
 
 
 def redact(text, env=None):
@@ -35,14 +66,81 @@ def redact(text, env=None):
 
 
 def with_credentials(text, values):
-    text, count = _redact_pem(text)
+    text, pem_count = _redact_pem(text)
+    text, count = _redact_text(text, values, SHAPES)
+    return text, pem_count + count
+
+
+def _redact_text(text, values, shapes):
+    count = 0
     for value in values:
         text, replaced = re.subn(re.escape(value), REPLACEMENT, text)
         count += replaced
-    for pattern, replacement in SHAPES:
+    for pattern, replacement in shapes:
         text, replaced = pattern.subn(replacement, text)
         count += replaced
     return text, count
+
+
+def json_excerpt(text, values, limit):
+    """Redact credentials in a possibly incomplete JSON excerpt, preserving its spelling."""
+    at_cutoff = len(text.encode("utf-8", "surrogatepass")) >= limit
+    pattern = re.compile("|".join(re.escape(value) for value in values)) if values else None
+    decoded = text
+    offsets = list(range(len(text) + 1))
+    spans = []
+    while True:
+        # An environment value can itself contain literal JSON escape sequences.
+        if pattern is not None:
+            spans.extend((offsets[m.start()], offsets[m.end()]) for m in pattern.finditer(decoded))
+        # Another decoding pass can consume the first character of a token.
+        for detector in _TOKEN_SHAPES:
+            spans.extend((offsets[m.start()], offsets[m.end()]) for m in detector.finditer(decoded))
+        if at_cutoff:
+            # The byte cutoff can leave an incomplete UTF-8 character or JSON escape.
+            incomplete = _INCOMPLETE_ESCAPE.search(decoded)
+            cutoff_ends = (len(decoded), incomplete.start()) if incomplete else (len(decoded),)
+            for end in cutoff_ends:
+                spans.extend((offsets[start], len(text)) for start in _credential_prefix_starts(decoded, values, end))
+                if match := _CUTOFF_TOKEN.search(decoded, 0, end):
+                    spans.append((offsets[match.start()], len(text)))
+        parts = []
+        next_offsets = [0]
+        end = 0
+        # Map each layer's character boundaries back to the original excerpt.
+        for escape in _JSON_ESCAPE.finditer(decoded):
+            parts.append(decoded[end:escape.start()])
+            next_offsets.extend(offsets[end + 1:escape.start() + 1])
+            parts.append(json.loads(f'"{escape[0]}"'))
+            end = escape.end()
+            next_offsets.append(offsets[end])
+        if end == 0:
+            break
+        parts.append(decoded[end:])
+        next_offsets.extend(offsets[end + 1:])
+        decoded = "".join(parts)
+        offsets = next_offsets
+
+    spans.extend((offsets[m.start()], offsets[m.end()]) for m in _EXCERPT_PEM.finditer(decoded))
+    # Decoded separators determine where the Authorization value ends.
+    spans.extend((offsets[m.start(2)], offsets[m.end(2)]) for m in _EXCERPT_AUTHORIZATION.finditer(decoded))
+
+    parts = []
+    end = 0
+    for start, stop in sorted(spans):
+        if start >= end:
+            parts.extend((text[end:start], REPLACEMENT))
+        end = max(end, stop)
+    parts.append(text[end:])
+    return "".join(parts)
+
+
+def _credential_prefix_starts(text, values, end):
+    for value in values:
+        for length in range(min(end, len(value) - 1), 3, -1):
+            if text.endswith(value[:length], 0, end):
+                yield end - length
+                break
 
 
 def credential_values(env=None):

@@ -128,7 +128,7 @@ def request(port, method="GET", path="/", headers=None, host=None):
 
 class RecordRedactionTest(unittest.TestCase):
     secret = "fleetglint-issue153-synthetic"
-    identity = {"type": "job", "source_id": "work@mbp", "id": secret}
+    identity = {"type": "job", "source_id": f"work@{secret}", "id": secret}
 
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}))
@@ -137,14 +137,17 @@ class RecordRedactionTest(unittest.TestCase):
         cfg.roots = [directory / "sources"]
         cfg.db_path = directory / "db.sqlite"
         cfg.harness.enabled = cfg.claude_code.enabled = cfg.codex.enabled = "false"
-        emit.append_record({
+        self.segment = emit.append_record({
             **self.identity, "v": 1, "state": "running", "updated_at": NOW.isoformat(),
             "started_at": NOW.isoformat(), "command_summary": "test", "summary": self.secret,
             self.secret: self.secret, "[redacted]": "keep this field",
         }, cfg.roots[0])
+        with self.segment.open("ab") as stream:
+            stream.write(f"{{{self.secret}\n".encode())
         conn = store.open_db(cfg.db_path)
         self.addCleanup(conn.close)
-        ingest.Ingestor(conn, cfg, clock=lambda: NOW).scan_roots()
+        self.ingestor = ingest.Ingestor(conn, cfg, clock=lambda: NOW)
+        self.ingestor.scan_roots()
         srv, thread = start_server(None, query.QueryBackend(cfg))
         self.addCleanup(stop_server, srv, thread)
         self.port = srv.server_address[1]
@@ -174,6 +177,183 @@ class RecordRedactionTest(unittest.TestCase):
         self.assertEqual(detail["record"]["ref"], ref)
         self.assertEqual(detail["full"]["[redacted]"], "keep this field")
 
+    def test_board_source_opens_redacted_quarantine(self):
+        board = json.loads(self.get_body("/api/board"))
+        source = board["sources"][0]
+        token = source["source_id"]
+        self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
+        self.assertEqual(source["quarantine_count"], 1)
+        body = self.get_body(f"/api/sources/{urllib.parse.quote(token)}/quarantine")
+        self.assertNotIn(self.secret.encode(), body)
+        data = json.loads(body)
+        self.assertEqual(data["source_id"], token)
+        self.assertEqual(len(data["quarantine"]), 1)
+        self.assertEqual(data["quarantine"][0]["excerpt"], "{[redacted]")
+
+        for invalid in ("[redacted:0]", "[redacted:bogus]"):
+            with self.subTest(token=invalid):
+                path = f"/api/sources/{urllib.parse.quote(invalid)}/quarantine"
+                status, _, _ = request(self.port, path=path)
+                self.assertEqual(status, 404)
+
+    def test_quarantine_redacts_every_json_spelling_of_credential(self):
+        credential = 'synthetic"quote\\backslash&<>/雪🐙'
+        nested_credential = "雪review-pass"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "FLEETGLINT_TEST_OTHER_API_KEY": credential,
+            "FLEETGLINT_TEST_NESTED_API_KEY": nested_credential,
+        }))
+        python_ascii = json.dumps(credential)[1:-1]
+        python_unicode = json.dumps(credential, ensure_ascii=False)[1:-1]
+        go = python_unicode.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+        utf16 = credential.encode("utf-16-be")
+        all_unicode = "".join(f"\\u{int.from_bytes(utf16[i:i + 2], 'big'):04x}"
+                              for i in range(0, len(utf16), 2))
+        mixed_hex = all_unicode.replace(r"\ud83d\udc19", r"\uD83d\udC19")
+        prefix = json.dumps({**self.identity, "v": 2})[:-1] + r', "summary": "keep\/this '
+        redacted_prefix = prefix.replace(self.secret, "[redacted]")
+        suffix = r' tail\u0021"}'
+        spellings = (
+            ("Python ASCII", python_ascii), ("Python Unicode", python_unicode), ("Go", go),
+            ("all Unicode escapes", all_unicode), ("mixed hex", mixed_hex),
+            ("escaped slash", python_unicode.replace("/", r"\/")),
+        )
+        cases = [(label, prefix + spelling + suffix, "unsupported_version", redacted_prefix + "[redacted]" + suffix)
+                 for label, spelling in spellings]
+        cases.append(("literal", f"{{keep {credential} tail", "invalid_json", "{keep [redacted] tail"))
+        padding = "x" * (ingest._EXCERPT_BYTES - len(prefix + mixed_hex) - 4)
+        cases.append(("truncated escape", prefix + mixed_hex + padding + r'\u0021"}', "unsupported_version",
+                      redacted_prefix + "[redacted]" + padding + r"\u00"))
+        diagnostic = json.dumps({"diagnostic": f"keep {nested_credential} tail"})
+        nested_line = json.dumps({**self.identity, "v": 2, "summary": diagnostic})
+        redacted_line = json.dumps({**self.identity, "v": 2, "summary": '{"diagnostic": "keep [redacted] tail"}'})
+        cases.append(("double encoded", nested_line, "unsupported_version",
+                      redacted_line.replace(self.secret, "[redacted]")))
+        header_token = "review-header-value"
+        header_line = json.dumps({**self.identity, "v": 2, "summary": f"Authorization:\tBearer {header_token}"})
+        cases.append(("escaped header", header_line, "unsupported_version",
+                      header_line.replace(self.secret, "[redacted]").replace(header_token, "[redacted]")))
+        cutoff_spelling = json.dumps(nested_credential)[1:-1]
+        cutoff_prefix = cutoff_spelling[:10]
+        cutoff_padding = "x" * (ingest._EXCERPT_BYTES - len(prefix + cutoff_prefix))
+        cases.append(("credential at cutoff", prefix + cutoff_padding + cutoff_spelling + suffix,
+                      "unsupported_version", redacted_prefix + cutoff_padding + "[redacted]"))
+        with self.segment.open("ab") as stream:
+            for _, line, _, _ in cases:
+                stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        board = json.loads(self.get_body("/api/board"))
+        token = board["sources"][0]["source_id"]
+        self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
+        nested_ascii = json.dumps(nested_credential)[1:-1]
+        forms = (self.secret, credential, *(spelling for _, spelling in spellings), nested_credential,
+                 nested_ascii, json.dumps(nested_ascii)[1:-1], header_token, cutoff_prefix)
+        for source_id in (token, self.identity["source_id"]):
+            body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+            for form in forms:
+                with self.subTest(source_id=source_id, form=form):
+                    self.assertNotIn(form.encode(), body)
+                    self.assertNotIn(json.dumps(form)[1:-1].encode(), body)
+            payload = json.loads(body)
+            with self.subTest(source_id=source_id):
+                self.assertEqual(payload["source_id"], token)
+            entries = payload["quarantine"]
+            self.assertEqual(len(entries), len(cases) + 1)
+            for (label, _, reason, expected), entry in zip(reversed(cases), entries):
+                with self.subTest(source_id=source_id, spelling=label):
+                    self.assertEqual(entry["reason"], reason)
+                    self.assertEqual(entry["excerpt"], expected)
+
+    def test_quarantine_redacts_decoded_tokens_and_cutoff_prefixes(self):
+        github = "ghp_" + "Ab3" * 12
+        google = "AIza" + "Xy7z9" * 7
+        header_token = "synthetic-bearer-value"
+        prefix = '{"v": 2, "summary": "'
+        suffix = '"}'
+        escaped_github = r"\u0067" + github[1:]
+        escaped_google = r"\u0041" + google[1:]
+        cases = [
+            (prefix + "keep " + spelling + " tail" + suffix,
+             prefix + "keep [redacted] tail" + suffix, (token, spelling))
+            for token, spelling in ((github, escaped_github), (google, escaped_google))
+        ]
+        for token, visible in ((google, 38), (github, 18)):
+            padded = prefix + "x" * (ingest._EXCERPT_BYTES - len(prefix) - visible - 1) + " "
+            cases.append((padded + token + suffix, padded + "[redacted]", (token[:4],)))
+        header = prefix + "Authorization: Bearer "
+        for separator in (r"\u0020", r"\\u0020"):
+            tail = separator + "request_id=27" + suffix
+            cases.append((header + header_token + tail, header + "[redacted]" + tail, (header_token,)))
+        pem_payload = "synthetic-private-key-body"
+        pem = rf"-----BEGIN PRIVATE KEY-----\n{pem_payload}\n-----END PRIVATE KEY-----"
+        cases.append((prefix + "keep " + pem + " tail" + suffix,
+                      prefix + "keep [redacted] tail" + suffix, (pem_payload,)))
+
+        with self.segment.open("ab") as stream:
+            for line, _, _ in cases:
+                stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        board = json.loads(self.get_body("/api/board"))
+        opaque_id = board["sources"][0]["source_id"]
+        for source_id in (opaque_id, self.identity["source_id"]):
+            body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+            excerpts = json.loads(body)["quarantine"]
+            self.assertEqual(len(excerpts), len(cases) + 1)
+            for (_, expected, forms), entry in zip(reversed(cases), excerpts):
+                with self.subTest(source_id=source_id, forms=forms):
+                    for form in forms:
+                        self.assertNotIn(form.encode(), body)
+                        self.assertNotIn(json.dumps(form)[1:-1].encode(), body)
+                    self.assertEqual(entry["excerpt"], expected)
+
+
+    def test_quarantine_redacts_tokens_after_literal_backslash(self):
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}, clear=True))
+        npm = "npm_" + "Cd4" * 12
+        github = "ghp_" + "Ab3" * 12
+        google = "AIza" + "Xy7z9" * 7
+        prefix = r'{"v": 2, "summary": "keep \\'
+        suffix = ' tail"}'
+        cases = [(prefix + token + suffix, prefix + "[redacted]" + suffix)
+                 for token in (npm, github, google, r"\u006e" + npm[1:])]
+        padding = "x" * (ingest._EXCERPT_BYTES - len(prefix) - 12)
+        padded = prefix.replace("keep ", "keep " + padding)
+        cases.append((padded + npm + suffix, padded + "[redacted]"))
+
+        with self.segment.open("ab") as stream:
+            for line, _ in cases:
+                stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        source_id = urllib.parse.quote(self.identity["source_id"])
+        body = self.get_body(f"/api/sources/{source_id}/quarantine")
+        entries = json.loads(body)["quarantine"]
+        self.assertEqual(len(entries), len(cases) + 1)
+        for index, ((_, expected), entry) in enumerate(zip(reversed(cases), entries)):
+            with self.subTest(case=index):
+                self.assertEqual(entry["reason"], "unsupported_version")
+                self.assertEqual(entry["excerpt"], expected)
+
+
+    def test_quarantine_authorization_value_stays_on_its_line(self):
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}, clear=True))
+        summaries = ["Authorization: Bearer\nAuthorization: Bearer review-example-credential",
+                     "Authorization: Bearer\r\n\treview-example-credential",
+                     "  Authorization: Bearer\r\n  Authorization: Bearer review-example-credential"]
+        with self.segment.open("ab") as stream:
+            for summary in summaries:
+                stream.write((json.dumps({"v": 2, "summary": summary}) + "\n").encode())
+        self.ingestor.scan_roots()
+
+        source_id = urllib.parse.quote(self.identity["source_id"])
+        entries = json.loads(self.get_body(f"/api/sources/{source_id}/quarantine"))["quarantine"]
+        self.assertEqual(len(entries), len(summaries) + 1)
+        for entry in entries[:len(summaries)]:
+            with self.subTest(excerpt=entry["excerpt"]):
+                self.assertEqual(entry["reason"], "unsupported_version")
+                self.assertNotIn("review-example-credential", entry["excerpt"])
 
 class ServerTest(unittest.TestCase):
     @classmethod

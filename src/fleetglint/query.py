@@ -43,6 +43,10 @@ def _text(value, limit=None):
     return redacted[:limit] if limit is not None else redacted
 
 
+def public_lookup_id(value, credentials):
+    return _TOKENS.encode(value) if redact.contains_secret(value, credentials) else value
+
+
 def _redact_json(value, credentials, identities=True):
     if isinstance(value, str):
         return redact.with_credentials(value, credentials)[0]
@@ -55,7 +59,7 @@ def _redact_json(value, credentials, identities=True):
             name = _TOKENS.encode(key, reserved=value) if redact.contains_secret(key, credentials) else key
             lookup = identities and (key == "source_id" or (key == "id" and record))
             if lookup and isinstance(item, str):
-                result[name] = _TOKENS.encode(item) if redact.contains_secret(item, credentials) else item
+                result[name] = public_lookup_id(item, credentials)
             else:
                 result[name] = _redact_json(item, credentials, identities and key != "usage")
         return result
@@ -559,12 +563,14 @@ class QueryBackend:
         if conn is None:
             return None
         try:
+            source_id = _TOKENS.resolve(source_id)
             if store.get_source(conn, source_id) is None:
                 return None
+            credentials = redact.credential_values()
             return [{
                 "position": f"{row['seq']:010d}:{row['byte_offset']}",
                 "reason": _text(row["reason"]),
-                "excerpt": _text(row["excerpt"]),
+                "excerpt": redact.json_excerpt(row["excerpt"], credentials, store.QUARANTINE_EXCERPT_LIMIT),
             } for row in store.quarantine_for(conn, source_id, QUARANTINE_LIMIT)]
         finally:
             conn.close()
