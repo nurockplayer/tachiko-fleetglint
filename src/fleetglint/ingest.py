@@ -21,7 +21,7 @@ from fleetglint.projects import ProjectCache, directory_attributions
 
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._-]*)?$")
 _SEGMENT_RE = re.compile(r"^(\d{10})\.ndjson(\.gz)?$")
-_EXCERPT_BYTES = 1024
+_EXCERPT_BYTES = store.QUARANTINE_EXCERPT_LIMIT
 
 SERVICE_LOCK_BUSY = ("fleetglint is running (stop it first: brew services stop fleetglint, "
                      "or Ctrl-C the serve process)")

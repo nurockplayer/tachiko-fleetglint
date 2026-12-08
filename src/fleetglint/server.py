@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from fleetglint import __version__
+from fleetglint import __version__, query, redact
 
 MAX_REQUEST_LINE = 2048
 API_CONTENT_TYPE = "application/json; charset=utf-8"
@@ -335,7 +335,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if lines is None:
             self._error(404, "not_found", "unknown source")
             return
-        self._json(200, {"api": 1, "source_id": source_id, "quarantine": lines})
+        public_id = query.public_lookup_id(source_id, redact.credential_values())
+        self._json(200, {"api": 1, "source_id": public_id, "quarantine": lines})
 
     def _require(self, query, names):
         values = {}
@@ -428,7 +429,7 @@ def start(cfg, port=None):
     Returns `(server, thread, stop_event)`; with `port=0` the bound port is read back
     from `server.server_address[1]`.
     """
-    from fleetglint import ingest, query, store
+    from fleetglint import ingest, store
 
     # Take the lock here and hand it to the ingest thread: no gap in which another
     # `fleetglint serve` could pass its own check (architecture §5).

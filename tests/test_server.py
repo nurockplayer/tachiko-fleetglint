@@ -229,6 +229,15 @@ class RecordRedactionTest(unittest.TestCase):
         redacted_line = json.dumps({**self.identity, "v": 2, "summary": '{"diagnostic": "keep [redacted] tail"}'})
         cases.append(("double encoded", nested_line, "unsupported_version",
                       redacted_line.replace(self.secret, "[redacted]")))
+        header_token = "review-header-value"
+        header_line = json.dumps({**self.identity, "v": 2, "summary": f"Authorization:\tBearer {header_token}"})
+        cases.append(("escaped header", header_line, "unsupported_version",
+                      header_line.replace(self.secret, "[redacted]").replace(header_token, "[redacted]")))
+        cutoff_spelling = json.dumps(nested_credential)[1:-1]
+        cutoff_prefix = cutoff_spelling[:10]
+        cutoff_padding = "x" * (ingest._EXCERPT_BYTES - len(prefix + cutoff_prefix))
+        cases.append(("credential at cutoff", prefix + cutoff_padding + cutoff_spelling + suffix,
+                      "unsupported_version", redacted_prefix + cutoff_padding + "[redacted]"))
         with self.segment.open("ab") as stream:
             for _, line, _, _ in cases:
                 stream.write((line + "\n").encode())
@@ -238,15 +247,18 @@ class RecordRedactionTest(unittest.TestCase):
         token = board["sources"][0]["source_id"]
         self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
         nested_ascii = json.dumps(nested_credential)[1:-1]
-        forms = (credential, *(spelling for _, spelling in spellings),
-                 nested_credential, nested_ascii, json.dumps(nested_ascii)[1:-1])
+        forms = (self.secret, credential, *(spelling for _, spelling in spellings), nested_credential,
+                 nested_ascii, json.dumps(nested_ascii)[1:-1], header_token, cutoff_prefix)
         for source_id in (token, self.identity["source_id"]):
             body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
-            with self.subTest(source_id=source_id):
-                for form in forms:
+            for form in forms:
+                with self.subTest(source_id=source_id, form=form):
                     self.assertNotIn(form.encode(), body)
                     self.assertNotIn(json.dumps(form)[1:-1].encode(), body)
-            entries = json.loads(body)["quarantine"]
+            payload = json.loads(body)
+            with self.subTest(source_id=source_id):
+                self.assertEqual(payload["source_id"], token)
+            entries = payload["quarantine"]
             self.assertEqual(len(entries), len(cases) + 1)
             for (label, _, reason, expected), entry in zip(reversed(cases), entries):
                 with self.subTest(source_id=source_id, spelling=label):
