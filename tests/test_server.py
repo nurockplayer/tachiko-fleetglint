@@ -337,6 +337,18 @@ class RecordRedactionTest(unittest.TestCase):
                 self.assertEqual(entry["excerpt"], expected)
 
 
+    def test_quarantine_authorization_value_stays_on_its_line(self):
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}, clear=True))
+        line = json.dumps({"v": 2, "summary": "Authorization: Bearer\nAuthorization: Bearer review-example-credential"})
+        with self.segment.open("ab") as stream:
+            stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        source_id = urllib.parse.quote(self.identity["source_id"])
+        entries = json.loads(self.get_body(f"/api/sources/{source_id}/quarantine"))["quarantine"]
+        self.assertEqual(entries[0]["reason"], "unsupported_version")
+        self.assertNotIn("review-example-credential", entries[0]["excerpt"])
+
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

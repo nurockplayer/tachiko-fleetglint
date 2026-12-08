@@ -19,7 +19,7 @@ _JSON_ESCAPE = re.compile(
     r'|\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])'
 )
 _INCOMPLETE_ESCAPE = re.compile(r"[\ud800-\udbff]?(?:\\(?:u[0-9a-fA-F]{0,3})?|\ufffd)\Z|[\ud800-\udbff]\Z")
-_AUTHORIZATION_PREFIX = r"(?i)(authorization:\s*(?:bearer|basic)\s+)"
+_AUTHORIZATION_PREFIX = r"(?i)(authorization:[ \t]*(?:bearer|basic)[ \t]+)"
 _EXCERPT_AUTHORIZATION = re.compile(_AUTHORIZATION_PREFIX + r'([^\s"]+)')
 _EXCERPT_PEM = re.compile(
     rf"{BEGIN_KEY.pattern}.*?(?:{END_KEY.pattern}|\Z)"
