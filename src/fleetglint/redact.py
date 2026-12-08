@@ -21,7 +21,8 @@ _JSON_ESCAPE = re.compile(
 _INCOMPLETE_ESCAPE = re.compile(r"[\ud800-\udbff]?(?:\\(?:u[0-9a-fA-F]{0,3})?|\ufffd)\Z|[\ud800-\udbff]\Z")
 # Header whitespace may fold onto an indented continuation line, never onto the next header.
 _HEADER_SPACE = r"(?:[ \t]|\r?\n[ \t])"
-_AUTHORIZATION_PREFIX = rf"(?i)(authorization:{_HEADER_SPACE}*(?:bearer|basic){_HEADER_SPACE}+)"
+# The value is never the next Authorization field name; that header is matched on its own.
+_AUTHORIZATION_PREFIX = rf"(?i)(authorization:{_HEADER_SPACE}*(?:bearer|basic){_HEADER_SPACE}+)(?!authorization:)"
 _EXCERPT_AUTHORIZATION = re.compile(_AUTHORIZATION_PREFIX + r'([^\s"]+)')
 _EXCERPT_PEM = re.compile(
     rf"{BEGIN_KEY.pattern}.*?(?:{END_KEY.pattern}|\Z)"

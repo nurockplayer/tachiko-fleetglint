@@ -340,7 +340,8 @@ class RecordRedactionTest(unittest.TestCase):
     def test_quarantine_authorization_value_stays_on_its_line(self):
         self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_API_KEY": self.secret}, clear=True))
         summaries = ["Authorization: Bearer\nAuthorization: Bearer review-example-credential",
-                     "Authorization: Bearer\r\n\treview-example-credential"]
+                     "Authorization: Bearer\r\n\treview-example-credential",
+                     "  Authorization: Bearer\r\n  Authorization: Bearer review-example-credential"]
         with self.segment.open("ab") as stream:
             for summary in summaries:
                 stream.write((json.dumps({"v": 2, "summary": summary}) + "\n").encode())
@@ -348,6 +349,7 @@ class RecordRedactionTest(unittest.TestCase):
 
         source_id = urllib.parse.quote(self.identity["source_id"])
         entries = json.loads(self.get_body(f"/api/sources/{source_id}/quarantine"))["quarantine"]
+        self.assertEqual(len(entries), len(summaries) + 1)
         for entry in entries[:len(summaries)]:
             with self.subTest(excerpt=entry["excerpt"]):
                 self.assertEqual(entry["reason"], "unsupported_version")
