@@ -60,22 +60,37 @@ def json_excerpt(text, values):
     """Redact credentials in a possibly incomplete JSON excerpt, preserving its spelling."""
     text, _ = _redact_pem(text)
     if values and "\\" in text:
-        decoded = []
-        offsets = [0]
+        pattern = re.compile("|".join(re.escape(value) for value in values))
+        decoded = text
+        offsets = list(range(len(text) + 1))
+        spans = []
+        while True:
+            spans.extend((offsets[m.start()], offsets[m.end()]) for m in pattern.finditer(decoded))
+            parts = []
+            next_offsets = [0]
+            end = 0
+            # Map each layer's character boundaries back to the original excerpt.
+            for escape in _JSON_ESCAPE.finditer(decoded):
+                parts.append(decoded[end:escape.start()])
+                next_offsets.extend(offsets[end + 1:escape.start() + 1])
+                parts.append(json.loads(f'"{escape[0]}"'))
+                end = escape.end()
+                next_offsets.append(offsets[end])
+            if end == 0:
+                break
+            parts.append(decoded[end:])
+            next_offsets.extend(offsets[end + 1:])
+            decoded = "".join(parts)
+            offsets = next_offsets
+
+        parts = []
         end = 0
-        # Map decoded character boundaries back to the untouched excerpt.
-        for escape in _JSON_ESCAPE.finditer(text):
-            decoded.append(text[end:escape.start()])
-            offsets.extend(range(end + 1, escape.start() + 1))
-            decoded.append(json.loads(f'"{escape[0]}"'))
-            end = escape.end()
-            offsets.append(end)
-        decoded.append(text[end:])
-        offsets.extend(range(end + 1, len(text) + 1))
-        pattern = "|".join(re.escape(value) for value in values)
-        for match in reversed(list(re.finditer(pattern, "".join(decoded)))):
-            start, end = offsets[match.start()], offsets[match.end()]
-            text = text[:start] + REPLACEMENT + text[end:]
+        for start, stop in sorted(spans):
+            if start >= end:
+                parts.extend((text[end:start], REPLACEMENT))
+            end = max(end, stop)
+        parts.append(text[end:])
+        text = "".join(parts)
     return _redact_text(text, values)[0]
 
 

@@ -198,7 +198,11 @@ class RecordRedactionTest(unittest.TestCase):
 
     def test_quarantine_redacts_every_json_spelling_of_credential(self):
         credential = 'synthetic"quote\\backslash&<>/雪🐙'
-        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_OTHER_API_KEY": credential}))
+        nested_credential = "雪review-pass"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "FLEETGLINT_TEST_OTHER_API_KEY": credential,
+            "FLEETGLINT_TEST_NESTED_API_KEY": nested_credential,
+        }))
         python_ascii = json.dumps(credential)[1:-1]
         python_unicode = json.dumps(credential, ensure_ascii=False)[1:-1]
         go = python_unicode.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
@@ -209,18 +213,22 @@ class RecordRedactionTest(unittest.TestCase):
         prefix = json.dumps({**self.identity, "v": 2})[:-1] + r', "summary": "keep\/this '
         redacted_prefix = prefix.replace(self.secret, "[redacted]")
         suffix = r' tail\u0021"}'
-        cases = [
-            (label, prefix + spelling + suffix, "unsupported_version", redacted_prefix + "[redacted]" + suffix)
-            for label, spelling in (
-                ("Python ASCII", python_ascii), ("Python Unicode", python_unicode), ("Go", go),
-                ("all Unicode escapes", all_unicode), ("mixed hex", mixed_hex),
-                ("escaped slash", python_unicode.replace("/", r"\/")),
-            )
-        ]
+        spellings = (
+            ("Python ASCII", python_ascii), ("Python Unicode", python_unicode), ("Go", go),
+            ("all Unicode escapes", all_unicode), ("mixed hex", mixed_hex),
+            ("escaped slash", python_unicode.replace("/", r"\/")),
+        )
+        cases = [(label, prefix + spelling + suffix, "unsupported_version", redacted_prefix + "[redacted]" + suffix)
+                 for label, spelling in spellings]
         cases.append(("literal", f"{{keep {credential} tail", "invalid_json", "{keep [redacted] tail"))
         padding = "x" * (ingest._EXCERPT_BYTES - len(prefix + mixed_hex) - 4)
         cases.append(("truncated escape", prefix + mixed_hex + padding + r'\u0021"}', "unsupported_version",
                       redacted_prefix + "[redacted]" + padding + r"\u00"))
+        diagnostic = json.dumps({"diagnostic": f"keep {nested_credential} tail"})
+        nested_line = json.dumps({**self.identity, "v": 2, "summary": diagnostic})
+        redacted_line = json.dumps({**self.identity, "v": 2, "summary": '{"diagnostic": "keep [redacted] tail"}'})
+        cases.append(("double encoded", nested_line, "unsupported_version",
+                      redacted_line.replace(self.secret, "[redacted]")))
         with self.segment.open("ab") as stream:
             for _, line, _, _ in cases:
                 stream.write((line + "\n").encode())
@@ -229,8 +237,15 @@ class RecordRedactionTest(unittest.TestCase):
         board = json.loads(self.get_body("/api/board"))
         token = board["sources"][0]["source_id"]
         self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
+        nested_ascii = json.dumps(nested_credential)[1:-1]
+        forms = (credential, *(spelling for _, spelling in spellings),
+                 nested_credential, nested_ascii, json.dumps(nested_ascii)[1:-1])
         for source_id in (token, self.identity["source_id"]):
             body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+            with self.subTest(source_id=source_id):
+                for form in forms:
+                    self.assertNotIn(form.encode(), body)
+                    self.assertNotIn(json.dumps(form)[1:-1].encode(), body)
             entries = json.loads(body)["quarantine"]
             self.assertEqual(len(entries), len(cases) + 1)
             for (label, _, reason, expected), entry in zip(reversed(cases), entries):
