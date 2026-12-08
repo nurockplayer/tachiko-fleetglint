@@ -137,16 +137,17 @@ class RecordRedactionTest(unittest.TestCase):
         cfg.roots = [directory / "sources"]
         cfg.db_path = directory / "db.sqlite"
         cfg.harness.enabled = cfg.claude_code.enabled = cfg.codex.enabled = "false"
-        segment = emit.append_record({
+        self.segment = emit.append_record({
             **self.identity, "v": 1, "state": "running", "updated_at": NOW.isoformat(),
             "started_at": NOW.isoformat(), "command_summary": "test", "summary": self.secret,
             self.secret: self.secret, "[redacted]": "keep this field",
         }, cfg.roots[0])
-        with segment.open("ab") as stream:
+        with self.segment.open("ab") as stream:
             stream.write(f"{{{self.secret}\n".encode())
         conn = store.open_db(cfg.db_path)
         self.addCleanup(conn.close)
-        ingest.Ingestor(conn, cfg, clock=lambda: NOW).scan_roots()
+        self.ingestor = ingest.Ingestor(conn, cfg, clock=lambda: NOW)
+        self.ingestor.scan_roots()
         srv, thread = start_server(None, query.QueryBackend(cfg))
         self.addCleanup(stop_server, srv, thread)
         self.port = srv.server_address[1]
@@ -194,6 +195,27 @@ class RecordRedactionTest(unittest.TestCase):
                 path = f"/api/sources/{urllib.parse.quote(invalid)}/quarantine"
                 status, _, _ = request(self.port, path=path)
                 self.assertEqual(status, 404)
+
+    def test_quarantine_redacts_json_escaped_credential(self):
+        credential = 'synthetic"quote\\backslash'
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETGLINT_TEST_OTHER_API_KEY": credential}))
+        with self.segment.open("ab") as stream:
+            line = json.dumps({**self.identity, "v": 2, "summary": credential})
+            stream.write((line + "\n").encode())
+        self.ingestor.scan_roots()
+
+        board = json.loads(self.get_body("/api/board"))
+        token = board["sources"][0]["source_id"]
+        self.assertRegex(token, r"^\[redacted:[0-9a-f]+\]$")
+        escaped = json.dumps(credential)[1:-1]
+        for source_id in (token, self.identity["source_id"]):
+            with self.subTest(source_id=source_id):
+                body = self.get_body(f"/api/sources/{urllib.parse.quote(source_id)}/quarantine")
+                for form in (credential, escaped, json.dumps(escaped)[1:-1]):
+                    self.assertNotIn(form.encode(), body)
+                entry = json.loads(body)["quarantine"][0]
+                self.assertEqual(entry["reason"], "unsupported_version")
+                self.assertEqual(json.loads(entry["excerpt"])["summary"], "[redacted]")
 
 
 class ServerTest(unittest.TestCase):
