@@ -1012,11 +1012,16 @@ def _board_projects(view, rows, needs_you, now, window_start, cfg):
         if _board_excluded(row, window_start):
             continue
         record = view.record(row)
-        if view.display(record, row["source_id"]).state != "running":
+        state = view.display(record, row["source_id"]).state
+        name = project(record)
+        source_owned = record.get("kind") in ("tachi-run", "github-actions")
+        if state != "running" and not (source_owned and state == "queued"):
             continue
         job_ref = (row["source_id"], row["id"])
         attached = False
         for run_row, run_record, item in live_runs:
+            if source_owned and project(run_record) != name:
+                continue
             run_ref = record.get("run") or {}
             match = (run_ref.get("type") == "run" and run_ref.get("id") == run_row["id"] and (run_ref.get("source_id") or row["source_id"]) == run_row["source_id"])
             match |= any(ref.get("type") == "job" and (ref.get("source_id") or run_row["source_id"], ref.get("id")) == job_ref for ref in run_record.get("waits_on", []))
@@ -1024,7 +1029,7 @@ def _board_projects(view, rows, needs_you, now, window_start, cfg):
                 item["jobs"].append(_work_item(view, row, None, now))
                 attached = True
         if not attached:
-            group(project(record))["in_progress"].append(_work_item(view, row, None, now))
+            group(name)["in_progress"].append(_work_item(view, row, None, now))
 
     for g in groups.values():
         g["needs_you"] = inbox_by_project.get(g["project"], []) + sorted(
