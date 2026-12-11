@@ -188,13 +188,17 @@ def get_source(conn, source_id):
 
 
 def ensure_source(conn, source_id, kind, root):
+    """Ensure the source exists and return whether it changed."""
     row = get_source(conn, source_id)
     if row is None:
         conn.execute("INSERT INTO sources(source_id, kind, root) VALUES (?, ?, ?)",
                      (source_id, kind, root))
+        return True
     elif row["kind"] != kind or row["root"] != root:
         conn.execute("UPDATE sources SET kind = ?, root = ? WHERE source_id = ?",
                      (kind, root, source_id))
+        return True
+    return False
 
 
 _SOURCE_FIELDS = {"kind", "root", "status", "detail", "discontinuity_at", "last_scan_at", "last_record_at"}

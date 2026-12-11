@@ -166,8 +166,8 @@ class Ingestor:
         conn = self.conn
         conn.execute("BEGIN IMMEDIATE")
         try:
-            store.ensure_source(conn, source_id, "ndjson", str(root))
-            store.bump_change_counter(conn)
+            if store.ensure_source(conn, source_id, "ndjson", str(root)):
+                store.bump_change_counter(conn)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -292,6 +292,8 @@ class Ingestor:
                     raise _Discontinuity(f"replaced: segment {seq:010d} prefix changed")
         elif row is not None and row["closed"]:
             self._verify_closed(source_id, seq, path, True, row)
+            if not has_higher and offset == row["length"]:
+                return
 
         position = self._ingest_lines(source_id, seq, path, compressed, offset, stat, prefix)
 
@@ -367,7 +369,8 @@ class Ingestor:
             store.put_segment(conn, source_id, seq, length=stat.st_size, fingerprint=prefix,
                               inode=stat.st_ino, closed=0, compressed=int(compressed),
                               file_size=stat.st_size, file_mtime=stat.st_mtime)
-            store.bump_change_counter(conn)
+            if batch:
+                store.bump_change_counter(conn)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -569,7 +572,6 @@ class Ingestor:
         conn.execute("BEGIN IMMEDIATE")
         try:
             store.update_source(conn, source_id, last_scan_at=self._now_text())
-            store.bump_change_counter(conn)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -579,14 +581,17 @@ class Ingestor:
         conn = self.conn
         conn.execute("BEGIN IMMEDIATE")
         try:
-            store.ensure_source(conn, source_id, kind, root)
+            changed = store.ensure_source(conn, source_id, kind, root)
             row = store.get_source(conn, source_id)
             fields = {"last_scan_at": self._now_text()}
-            if row["status"] == "ok":
+            if row["status"] == "ok" and row["detail"] != detail:
                 fields["detail"] = detail
+                changed = True
             store.update_source(conn, source_id, **fields)
-            store.refresh_last_record(conn, source_id)
-            store.bump_change_counter(conn)
+            last_record_at = store.refresh_last_record(conn, source_id)
+            # Scan heartbeats are refreshed by the ETag's time bucket.
+            if changed or last_record_at != row["last_record_at"]:
+                store.bump_change_counter(conn)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")

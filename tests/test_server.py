@@ -442,6 +442,40 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(headers304["etag"], headers["etag"])
         self.assert_security(headers304)
 
+    def test_board_etag_across_ndjson_scans(self):
+        directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = config.Config()
+        cfg.roots = [directory / "sources"]
+        cfg.db_path = directory / "db.sqlite"
+        record = {"type": "job", "source_id": "work@host", "id": "poll-job", "v": 1,
+                  "state": "running", "updated_at": NOW.isoformat(),
+                  "started_at": NOW.isoformat(), "command_summary": "test"}
+        emit.append_record(record, cfg.roots[0])
+        conn = store.open_db(cfg.db_path)
+        self.addCleanup(conn.close)
+        scan_time = NOW
+        ingestor = ingest.Ingestor(conn, cfg, clock=lambda: scan_time)
+        self.srv.backend = query.QueryBackend(cfg)
+
+        ingestor.scan_roots()
+        status, headers, _ = self.get("/api/board")
+        self.assertEqual(status, 200)
+        conditional = {"If-None-Match": headers["etag"]}
+
+        scan_time += timedelta(seconds=1)
+        ingestor.scan_roots()
+        status, unchanged, body = self.get("/api/board", conditional)
+        self.assertEqual(status, 304)
+        self.assertEqual(unchanged["etag"], headers["etag"])
+        self.assertEqual(body, b"")
+
+        emit.append_record({**record, "id": "new-poll-job"}, cfg.roots[0])
+        ingestor.scan_roots()
+        status, changed, body = self.get("/api/board", conditional)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(changed["etag"], headers["etag"])
+        self.assertIn(b"new-poll-job", body)
+
     # ---- record ----------------------------------------------------------
 
     def test_record_passes_params_and_returns_json(self):
