@@ -644,6 +644,63 @@ class IngestTest(unittest.TestCase):
         ingestor.scan_adapters()
         self.assertEqual(board_and_history(), (["Completed title"], 2))
 
+    def claude_duplicate_fixture(self):
+        projects = self.dir / "projects"
+        session_id = "11111111-1111-4111-8111-111111111111"
+        older = projects / "older" / f"{session_id}.jsonl"
+        newer = projects / "newer" / f"{session_id}.jsonl"
+        for path, title, seconds in ((older, "Older title", -2), (newer, "Newer title", -1)):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"type": "ai-title", "aiTitle": title,
+                                        "sessionId": session_id, "timestamp": stamp(seconds=seconds)})
+                            + "\n", encoding="utf-8")
+            mtime = BASE.timestamp() + seconds
+            os.utime(path, (mtime, mtime))
+        return projects, older, session_id
+
+    def test_claude_partial_append_keeps_current_transcript_after_restart(self):
+        projects, older, _ = self.claude_duplicate_fixture()
+        self.adapter_ingestor(ClaudeCodeAdapter(projects, hostname="host")).scan_adapters()
+        with older.open("a", encoding="utf-8") as handle:
+            handle.write('{"type": "ai-title"')
+        mtime = BASE.timestamp()
+        os.utime(older, (mtime, mtime))
+
+        self.adapter_ingestor(ClaudeCodeAdapter(projects, hostname="host")).scan_adapters()
+
+        titles = [row["title"] for row in query.QueryBackend(self.cfg).board(BASE)["sessions"]]
+        self.assertEqual((titles, self.history_count()), (["Newer title"], 1))
+
+    def test_claude_line_completed_between_stat_and_read_updates_current_transcript(self):
+        projects, older, session_id = self.claude_duplicate_fixture()
+        adapter = ClaudeCodeAdapter(projects, hostname="host")
+        ingestor = self.adapter_ingestor(adapter)
+        ingestor.scan_adapters()
+        line = json.dumps({"type": "ai-title", "aiTitle": "Completed title",
+                           "sessionId": session_id, "timestamp": stamp()})
+        with older.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+        mtime = BASE.timestamp() - 2
+        os.utime(older, (mtime, mtime))
+
+        read_file = adapter._read_file
+
+        def complete_then_read(path, state):
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write("\n")
+            mtime = BASE.timestamp()
+            os.utime(path, (mtime, mtime))
+            return read_file(path, state)
+
+        backend = query.QueryBackend(self.cfg)
+        with mock.patch.object(adapter, "_read_file", side_effect=complete_then_read):
+            ingestor.scan_adapters()
+        first_titles = [row["title"] for row in backend.board(BASE)["sessions"]]
+        ingestor.scan_adapters()
+        next_titles = [row["title"] for row in backend.board(BASE)["sessions"]]
+        self.assertEqual((first_titles, next_titles, self.history_count()),
+                         (["Completed title"], ["Completed title"], 2))
+
     def test_tachi_run_finish_row_replaces_running_job(self):
         ledger = self.dir / "worker-ledger" / "runs.tsv"
         ledger.parent.mkdir()

@@ -139,7 +139,6 @@ class _FileState:
     inode: int
     size: int = 0
     mtime_ns: int = 0
-    complete_mtime_ns: int = 0
     offset: int = 0
     errors: int = 0
     agg: _Agg = field(default_factory=_Agg)
@@ -196,7 +195,6 @@ class ClaudeCodeAdapter:
             else:
                 fresh = prev is None or prev.inode != st.st_ino or st.st_size < prev.offset
                 state = _FileState(inode=st.st_ino) if fresh else prev
-                offset = state.offset
                 try:
                     state.errors += self._read_file(path, state)
                 except OSError:
@@ -204,8 +202,6 @@ class ClaudeCodeAdapter:
                     continue
                 state.size = st.st_size
                 state.mtime_ns = st.st_mtime_ns
-                if state.offset > offset:
-                    state.complete_mtime_ns = st.st_mtime_ns
             states[path] = state
             agg = state.agg
             if agg.last is None:
@@ -216,7 +212,7 @@ class ClaudeCodeAdapter:
                 mismatches += 1
             record = self._record(agg, stem, parent)
             record_paths[id(record)] = agg.cwd
-            found.append((state.complete_mtime_ns, path, record))
+            found.append((agg.last_dt, path, record))
         self._files = states
         unparseable = sum(state.errors for state in states.values())
         found.sort(key=lambda item: (item[0], item[1]), reverse=True)
