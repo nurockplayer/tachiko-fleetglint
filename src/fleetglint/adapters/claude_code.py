@@ -212,12 +212,15 @@ class ClaudeCodeAdapter:
                 mismatches += 1
             record = self._record(agg, stem, parent)
             record_paths[id(record)] = agg.cwd
-            found.append((st.st_mtime_ns, record))
+            found.append((st.st_mtime_ns, path, record))
         self._files = states
         unparseable = sum(state.errors for state in states.values())
-        found.sort(key=lambda item: item[0], reverse=True)
-        cut = max(0, len(found) - _MAX_SESSIONS)
-        records = [record for _, record in found[:_MAX_SESSIONS]]
+        found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        latest = {}
+        for _, _, record in found:
+            latest.setdefault(record["id"], record)
+        cut = max(0, len(latest) - _MAX_SESSIONS)
+        records = list(latest.values())[:_MAX_SESSIONS]
         return ScanResult("ok", _detail(unparseable, unreadable, without_time, mismatches, cut), records,
                           [(self._project(state.agg.cwd), state.agg.cwd) for state in states.values()
                            if self._project(state.agg.cwd)],
