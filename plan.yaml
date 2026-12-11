@@ -68,7 +68,7 @@ workstreams:
             url: https://github.com/nurockplayer/tachiko-fleetglint/pull/108
       - id: A5
         requirement: "Recent decisions cover 7 days and link to their GitHub comment when one exists."
-        judge: "Check `decisions[].links`."
+        judge: "Use the /api/board snapshot time to compute the preceding seven days. Compare every card decision's timestamp and source row with lead-decision/log.tsv. Fail if a displayed decision is outside the window, any older source decision is displayed, or any displayed decision with a recorded GitHub comment lacks that exact link. Require displayed decisions and at least one older source decision and one recorded comment to exercise the checks. Count shown, older excluded, and linked out of linkable."
         status: PASS
         status_detail: "74 of 76 link; the two without are a repo with no remote and a decision recorded without a ref. Known weakness: this check cannot fail (#112)."
         verified_at: "2026-11-17 22:50 JST"
@@ -88,7 +88,7 @@ workstreams:
             url: https://github.com/nurockplayer/tachiko-fleetglint/pull/118
       - id: A7
         requirement: "OrbStack (`tachi-run`) and GitHub CI runs show on their project's card."
-        judge: "Look for `tachi-run` and `github-actions` items."
+        judge: "Match each `tachi-run` and `github-actions` item on /api/board project cards, including nested jobs, to its original tachi-run marker or finish row or ci-watch repository by ID. Fail if the owning project differs from the enclosing card or a live board item has no owning card. Report matched counts by source, every mismatch or missing card, and any item whose source cannot be verified. Require an item from each source to exercise both checks."
         status: PASS
         status_detail: "2 `tachi-run` and 6 `github-actions` items in progress on 2026-11-17. Known weakness: this check cannot fail (#112)."
         verified_at: "2026-11-17 22:50 JST"
