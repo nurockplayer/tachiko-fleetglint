@@ -1015,8 +1015,6 @@ def _board_projects(view, rows, needs_you, now, window_start, cfg):
         state = view.display(record, row["source_id"]).state
         name = project(record)
         source_owned = record.get("kind") in ("tachi-run", "github-actions")
-        if source_owned and name is None:
-            continue
         if state != "running" and not (source_owned and state == "queued"):
             continue
         job_ref = (row["source_id"], row["id"])

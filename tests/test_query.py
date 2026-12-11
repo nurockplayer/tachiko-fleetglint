@@ -860,6 +860,14 @@ class BoardTest(unittest.TestCase):
         }
         self.assertEqual(cards_by_job, projects_by_job)
 
+    def test_project_board_keeps_unowned_running_tachi_run_on_global(self):
+        self.write([job("orb-test.123.456", kind="tachi-run")])
+
+        board = self.board()
+        self.assertIn("orb-test.123.456", self.by_id(board["running"]))
+        global_card = next(card for card in board["projects"] if card["project"] is None)
+        self.assertIn("orb-test.123.456", self.by_id(global_card["in_progress"]))
+
     def test_project_ci_poll_recovery_clears_needs_you(self):
         self.write([job("gha.o.alpha.poll", state="unknown", project="alpha", kind="github-actions",
                         command_summary="ci-watch poll", updated_at=stamp(hours=-1), observed_at=stamp(hours=-1))])
