@@ -11,8 +11,9 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fleetglint import cli, config, ingest, schema, store
+from fleetglint import cli, config, ingest, query, schema, store
 from fleetglint.adapters.base import ScanResult
+from fleetglint.adapters.claude_code import ClaudeCodeAdapter
 from fleetglint.adapters.codex import CodexAdapter
 from fleetglint.adapters.harness import HarnessAdapter
 
@@ -559,6 +560,47 @@ class IngestTest(unittest.TestCase):
     def adapter_ingestor(self, adapter):
         return ingest.Ingestor(self.conn, self.cfg, validator=fake_validator,
                                adapters=(adapter,), clock=self.clock)
+
+    def test_duplicate_claude_transcripts_keep_one_current_session(self):
+        projects = self.dir / "projects"
+        session_id = "11111111-1111-4111-8111-111111111111"
+        older = projects / "older" / f"{session_id}.jsonl"
+        newer = projects / "newer" / f"{session_id}.jsonl"
+        older.parent.mkdir(parents=True)
+        newer.parent.mkdir()
+
+        def append_title(path, title, seconds):
+            timestamp = BASE + timedelta(seconds=seconds)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "ai-title", "aiTitle": title,
+                                         "sessionId": session_id,
+                                         "timestamp": timestamp.isoformat()}) + "\n")
+            os.utime(path, (timestamp.timestamp(), timestamp.timestamp()))
+
+        append_title(older, "Older title", -2)
+        append_title(newer, "Newer title", -1)
+        ingestor = self.adapter_ingestor(ClaudeCodeAdapter(projects, hostname="host"))
+        backend = query.QueryBackend(self.cfg)
+
+        def board_sessions():
+            return [(row["ref"]["id"], row["title"]) for row in backend.board(BASE)["sessions"]]
+
+        ingestor.scan_adapters()
+        initial_sessions = board_sessions()
+        counts = [self.history_count()]
+        for _ in range(3):
+            ingestor.scan_adapters()
+            counts.append(self.history_count())
+        self.assertEqual((initial_sessions, board_sessions(), counts),
+                         ([(session_id, "Newer title")], [(session_id, "Newer title")], [1] * 4))
+
+        for path, title, seconds in ((older, "Older transcript updated", 0),
+                                     (newer, "Newer transcript updated", 1)):
+            append_title(path, title, seconds)
+            self.clock.advance(seconds=1)
+            ingestor.scan_adapters()
+            self.assertEqual(board_sessions(), [(session_id, title)])
+            self.assertEqual(self.history_count(), seconds + 2)
 
     def test_tachi_run_finish_row_replaces_running_job(self):
         ledger = self.dir / "worker-ledger" / "runs.tsv"
