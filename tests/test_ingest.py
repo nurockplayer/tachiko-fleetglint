@@ -602,6 +602,48 @@ class IngestTest(unittest.TestCase):
             self.assertEqual(board_sessions(), [(session_id, title)])
             self.assertEqual(self.history_count(), seconds + 2)
 
+    def test_partial_append_keeps_current_claude_transcript(self):
+        projects = self.dir / "projects"
+        session_id = "11111111-1111-4111-8111-111111111111"
+        older = projects / "older" / f"{session_id}.jsonl"
+        newer = projects / "newer" / f"{session_id}.jsonl"
+
+        def title_line(title, seconds):
+            return json.dumps({"type": "ai-title", "aiTitle": title,
+                               "sessionId": session_id, "timestamp": stamp(seconds=seconds)}) + "\n"
+
+        for path, title, seconds in ((older, "Older title", -2), (newer, "Newer title", -1)):
+            path.parent.mkdir(parents=True)
+            path.write_text(title_line(title, seconds), encoding="utf-8")
+            mtime = BASE.timestamp() + seconds
+            os.utime(path, (mtime, mtime))
+
+        ingestor = self.adapter_ingestor(ClaudeCodeAdapter(projects, hostname="host"))
+        backend = query.QueryBackend(self.cfg)
+
+        def board_and_history():
+            return ([row["title"] for row in backend.board(BASE)["sessions"]], self.history_count())
+
+        ingestor.scan_adapters()
+        self.assertEqual(board_and_history(), (["Newer title"], 1))
+
+        line = title_line("Completed title", 0)
+        split = len(line) // 2
+        with newer.open("a", encoding="utf-8") as handle:
+            handle.write(line[:split])
+        # A clock rollback changes the file's mtime before any line is complete.
+        mtime = BASE.timestamp() - 3
+        os.utime(newer, (mtime, mtime))
+        ingestor.scan_adapters()
+        self.assertEqual(board_and_history(), (["Newer title"], 1))
+
+        with newer.open("a", encoding="utf-8") as handle:
+            handle.write(line[split:])
+        mtime = BASE.timestamp()
+        os.utime(newer, (mtime, mtime))
+        ingestor.scan_adapters()
+        self.assertEqual(board_and_history(), (["Completed title"], 2))
+
     def test_tachi_run_finish_row_replaces_running_job(self):
         ledger = self.dir / "worker-ledger" / "runs.tsv"
         ledger.parent.mkdir()
