@@ -70,12 +70,12 @@ workstreams:
         requirement: "Recent decisions cover 7 days and link to their GitHub comment when one exists."
         judge: "Use the /api/board snapshot time to compute the preceding seven days. Compare every card decision's timestamp and source row with lead-decision/log.tsv. Fail if a displayed decision is outside the window, any older source decision is displayed, or any displayed decision with a recorded GitHub comment lacks that exact link. Require displayed decisions and at least one older source decision and one recorded comment to exercise the checks. Count shown, older excluded, and linked out of linkable."
         status: PASS
-        status_detail: "74 of 76 link; the two without are a repo with no remote and a decision recorded without a ref. Known weakness: this check cannot fail (#112)."
-        verified_at: "2026-11-17 22:50 JST"
-        verified_sha: "78b3808"
+        status_detail: "All 52 displayed decisions were within seven days. All 1,793 older source decisions were excluded. All 50 of 50 linkable decisions included their exact GitHub comment URL."
+        verified_at: "2026-12-12 02:14:41 JST"
+        verified_sha: "9ab542a926ff0055a21ca50d6510a55b4bb89a2e"
         evidence:
-          - label: Scoring PR #108
-            url: https://github.com/nurockplayer/tachiko-fleetglint/pull/108
+          - label: "Isolated /api/board snapshot joined to lead-decision/log.tsv. Seven-day cutoff at 2026-12-05 02:14:41 JST."
+            url: https://github.com/nurockplayer/tachiko-fleetglint/issues/112
       - id: A6
         requirement: "Needs you holds only what someone must act on now: what is asked, of whom, and since when."
         judge: "Read `needs_you` on each card."
@@ -89,13 +89,13 @@ workstreams:
       - id: A7
         requirement: "OrbStack (`tachi-run`) and GitHub CI runs show on their project's card."
         judge: "Match each `tachi-run` and `github-actions` item on /api/board project cards, including nested jobs, to its original tachi-run marker or finish row or ci-watch repository by ID. Fail if the owning project differs from the enclosing card or a live board item has no owning card. Report matched counts by source, every mismatch or missing card, and any item whose source cannot be verified. Require an item from each source to exercise both checks."
-        status: PASS
-        status_detail: "2 `tachi-run` and 6 `github-actions` items in progress on 2026-11-17. Known weakness: this check cannot fail (#112)."
-        verified_at: "2026-11-17 22:50 JST"
-        verified_sha: "78b3808"
+        status: FAIL
+        status_detail: "14 jobs appeared in the board's top-level queue but were absent from their owning cards (2 of 4 live tachi-run jobs and 12 of 17 live GitHub Actions runs). All items that appeared on cards matched their source project (91 tachi-run and 34 GitHub Actions)."
+        verified_at: "2026-12-12 02:14:41 JST"
+        verified_sha: "9ab542a926ff0055a21ca50d6510a55b4bb89a2e"
         evidence:
-          - label: Scoring PR #108
-            url: https://github.com/nurockplayer/tachiko-fleetglint/pull/108
+          - label: "Isolated /api/board project cards and live queue joined by job ID to tachi-run markers and finish rows and to ci-watch/runs.tsv."
+            url: https://github.com/nurockplayer/tachiko-fleetglint/issues/112
       - id: A8
         requirement: "A fresh install works: the empty state lists where it looked; `fleetglint demo` shows the DEMO DATA banner."
         judge: "Isolated HOME, released package."
