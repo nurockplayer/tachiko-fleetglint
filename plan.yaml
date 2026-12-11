@@ -89,13 +89,13 @@ workstreams:
       - id: A7
         requirement: "OrbStack (`tachi-run`) and GitHub CI runs show on their project's card."
         judge: "Match each `tachi-run` and `github-actions` item on /api/board project cards, including nested jobs, to its original tachi-run marker or finish row or ci-watch repository by ID. Fail if the owning project differs from the enclosing card or a live board item has no owning card. Report matched counts by source, every mismatch or missing card, and any item whose source cannot be verified. Require an item from each source to exercise both checks."
-        status: FAIL
-        status_detail: "14 jobs appeared in the board's top-level queue but were absent from their owning cards (2 of 4 live tachi-run jobs and 12 of 17 live GitHub Actions runs). All items that appeared on cards matched their source project (91 tachi-run and 34 GitHub Actions)."
-        verified_at: "2026-12-12 02:14:41 JST"
-        verified_sha: "9ab542a926ff0055a21ca50d6510a55b4bb89a2e"
+        status: PASS
+        status_detail: "All live jobs were on their owning cards (2 of 2 tachi-run jobs, both running, and 25 of 25 GitHub Actions runs, 20 queued and 5 running). All 127 tachi-run and 57 GitHub Actions card items matched their source project. Zero mismatches, missing cards, or unverifiable items."
+        verified_at: "2026-12-12 02:29:50 JST"
+        verified_sha: "191a930800bab1df605acddd108c1606e998f85c"
         evidence:
           - label: "Isolated /api/board project cards and live queue joined by job ID to tachi-run markers and finish rows and to ci-watch/runs.tsv."
-            url: https://github.com/nurockplayer/tachiko-fleetglint/issues/112
+            url: https://github.com/nurockplayer/tachiko-fleetglint/pull/161
       - id: A8
         requirement: "A fresh install works: the empty state lists where it looked; `fleetglint demo` shows the DEMO DATA banner."
         judge: "Isolated HOME, released package."
