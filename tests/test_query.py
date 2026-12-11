@@ -845,6 +845,21 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(alpha["needs_you"], [])
         self.assertEqual(projects[0]["needs_you"][0]["section_reason"], "broken")
 
+    def test_project_board_shows_queued_tachi_run_and_github_actions(self):
+        projects_by_job = {"orb-test.123.456": "alpha", "gha.o.beta.123": "beta"}
+        self.write([
+            job("orb-test.123.456", state="queued", project="alpha", kind="tachi-run"),
+            job("gha.o.beta.123", state="queued", project="beta", kind="github-actions"),
+        ])
+
+        board = self.board()
+        self.assertEqual(set(self.by_id(board["queued"])), set(projects_by_job))
+        cards_by_job = {
+            item["ref"]["id"]: card["project"]
+            for card in board["projects"] for item in card["in_progress"]
+        }
+        self.assertEqual(cards_by_job, projects_by_job)
+
     def test_project_ci_poll_recovery_clears_needs_you(self):
         self.write([job("gha.o.alpha.poll", state="unknown", project="alpha", kind="github-actions",
                         command_summary="ci-watch poll", updated_at=stamp(hours=-1), observed_at=stamp(hours=-1))])
