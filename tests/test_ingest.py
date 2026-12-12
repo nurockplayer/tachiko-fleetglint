@@ -16,6 +16,7 @@ from fleetglint.adapters.base import ScanResult
 from fleetglint.adapters.claude_code import ClaudeCodeAdapter
 from fleetglint.adapters.codex import CodexAdapter
 from fleetglint.adapters.harness import HarnessAdapter
+from tests.test_server import request, start_server, stop_server
 
 BASE = datetime(2026, 11, 6, 3, 0, tzinfo=timezone.utc)
 RECORD_TYPES = {"run", "job", "inbox_item", "session"}
@@ -740,6 +741,45 @@ class IngestTest(unittest.TestCase):
         self.assertIsNone(store.get_latest(self.conn, "tool@host", "run", "r1"))
         ingestor.scan_adapters()
         self.assertIsNotNone(store.get_latest(self.conn, "tool@host", "run", "r1"))
+
+    def test_retention_keeps_expired_adapter_job_off_the_board(self):
+        # Keep the display window wider than retention so it cannot hide a reinserted job.
+        self.cfg.history_days = 1
+        self.cfg.window_hours = 72
+        source = "tool@host"
+        old = job("old", state="done", source_id=source)
+        recent = job("recent", state="done", source_id=source, updated_at=stamp(hours=23))
+        adapter = FakeAdapter(source_id=source, records=[old])
+        ingestor = self.adapter_ingestor(adapter)
+        srv, thread = start_server(None, query.QueryBackend(self.cfg))
+        self.addCleanup(stop_server, srv, thread)
+        srv.clock = self.clock
+
+        def board_jobs():
+            status, _, body = request(srv.server_address[1], path="/api/board")
+            self.assertEqual(status, 200)
+            return {item["ref"]["id"]: item["display_state"] for item in json.loads(body)["recent"]}
+
+        ingestor.scan_adapters()
+        self.assertEqual(board_jobs(), {"old": "done"})
+        self.clock.advance(hours=25)
+        adapter.records.append(recent)
+        ingestor.scan_adapters()
+        ingestor.apply_retention()
+        self.assertIsNone(store.get_latest(self.conn, source, "job", "old"))
+        self.assertEqual(board_jobs(), {"recent": "done"})
+
+        for hour, new_state in ((25, "done"), (26, "failed")):
+            self.clock.value = BASE + timedelta(hours=hour)
+            adapter.records[:] = [old, {**recent, "state": "failed", "updated_at": stamp(hours=hour)},
+                                  job("new", state=new_state, source_id=source,
+                                      updated_at=stamp(hours=hour))]
+            ingestor.scan_adapters()
+            with self.subTest(scan_hour=hour):
+                self.assertEqual((store.get_latest(self.conn, source, "job", "old") is None,
+                                  board_jobs()), (True, {"recent": "failed", "new": new_state}))
+                self.assertEqual(store.get_latest(self.conn, source, "job", "recent")["state"], "failed")
+                self.assertEqual(store.get_latest(self.conn, source, "job", "new")["state"], new_state)
 
     def test_adapter_invalid_record_is_quarantined(self):
         bad = {"v": 1, "type": "run", "id": "bad", "source_id": "tool@host",
