@@ -266,8 +266,9 @@ class IngestTest(unittest.TestCase):
             self.assertEqual(len(line), size_including_newline)
             return line
 
-        accepted = line_with_size(run(id="at-limit"), schema.MAX_LINE_BYTES)
-        oversized = line_with_size(run(id="over-limit"), schema.MAX_LINE_BYTES + 1)
+        accepted = line_with_size(run(id="at-limit", started_at=stamp()), schema.MAX_LINE_BYTES)
+        oversized = line_with_size(run(id="over-limit", started_at=stamp()),
+                                   schema.MAX_LINE_BYTES + 1)
         self.segment_path().write_bytes(accepted + oversized)
         self.real_ingestor().scan_roots()
         self.assertIsNotNone(store.get_latest(self.conn, "s@host", "run", "at-limit"))
