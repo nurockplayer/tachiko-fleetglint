@@ -261,10 +261,8 @@ class IngestTest(unittest.TestCase):
 
     def test_real_validator_counts_newline_in_record_size_limit(self):
         def line_with_size(record, size_including_newline):
-            record["x_padding"] = ""
             encoded = json.dumps(record).encode()
-            record["x_padding"] = "x" * (size_including_newline - len(encoded) - 1)
-            line = json.dumps(record).encode() + b"\n"
+            line = encoded + b" " * (size_including_newline - len(encoded) - 1) + b"\n"
             self.assertEqual(len(line), size_including_newline)
             return line
 
