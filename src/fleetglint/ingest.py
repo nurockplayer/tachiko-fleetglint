@@ -99,6 +99,9 @@ class Ingestor:
     def _now_ts(self):
         return self._now().timestamp()
 
+    def _history_cutoff(self, now_ts):
+        return now_ts - self.cfg.history_days * 86400
+
     # --- NDJSON roots -----------------------------------------------------
 
     def scan_roots(self):
@@ -489,13 +492,17 @@ class Ingestor:
                 token = pickle.dumps(record, protocol=5)
                 if cached_records.get(key) == token:
                     continue
-                applied = True
                 if key not in stored_records:
                     row = conn.execute("SELECT json FROM records WHERE source_id = ? AND type = ? AND id = ?",
                                        (source_id, *key)).fetchone()
                     stored_records[key] = row["json"] if row else None
-                changed = self._apply_adapter_record(source_id, record, position,
-                                                     ingested_ts, stored_records) or changed
+                record_changed = self._apply_adapter_record(source_id, record, position,
+                                                            ingested_ts, stored_records)
+                if record_changed is None:
+                    cached_records[key] = token
+                    continue
+                applied = True
+                changed = record_changed or changed
                 if stored_records.get(key) == store.canonical_json(record):
                     cached_records[key] = token
             store.set_checkpoint(conn, source_id, 0, position)
@@ -517,7 +524,7 @@ class Ingestor:
             raise
 
     def _apply_adapter_record(self, source_id, original, position, ingested_ts, stored_records):
-        """Upsert one adapter record; return whether anything visible changed."""
+        """Return whether the upsert changed anything visible, or None for a retained-out job."""
         conn = self.conn
         key = (original["type"], original["id"])
         stored = stored_records.get(key)
@@ -532,6 +539,9 @@ class Ingestor:
             store.add_quarantine(conn, source_id, 0, position, reason or "schema", detail,
                                  _json_excerpt(original), self._now_text())
             return True
+        if (stored is None and record["type"] == "job" and _terminal(record)
+                and store.epoch(record["updated_at"]) < self._history_cutoff(ingested_ts)):
+            return None
         conn.execute("SAVEPOINT record")
         try:
             if stored is None:
@@ -620,7 +630,7 @@ class Ingestor:
         now_ts = self._now_ts()
         segment_cutoff = now_ts - self.cfg.segment_days * 86400
         abandon_cutoff = now_ts - self.cfg.abandon_days * 86400
-        history_cutoff = now_ts - self.cfg.history_days * 86400
+        history_cutoff = self._history_cutoff(now_ts)
         allowed_roots = {Path(root).resolve() for root in self.cfg.roots}
         self._unlink_retired_leftovers(allowed_roots)
         changed = False
