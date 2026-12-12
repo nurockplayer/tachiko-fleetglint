@@ -374,7 +374,12 @@ class Ingestor:
             raise
 
     def _handle_line(self, source_id, raw, seq, byte_offset):
-        record, reason, detail = self._validate(raw, source_id)
+        from fleetglint.schema import MAX_LINE_BYTES
+
+        if isinstance(raw, (bytes, bytearray)) and len(raw) == MAX_LINE_BYTES:
+            record, reason, detail = None, "too_large", f"{MAX_LINE_BYTES + 1} bytes"
+        else:
+            record, reason, detail = self._validate(raw, source_id)
         if record is not None and record.get("source_id") != source_id:
             record, reason, detail = None, "source_mismatch", \
                 "record source_id differs from the source directory"
