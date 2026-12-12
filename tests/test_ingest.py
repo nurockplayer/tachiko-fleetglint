@@ -260,6 +260,23 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(store.get_checkpoint(self.conn, "s@host")["byte_offset"],
                          path.stat().st_size)
 
+    def test_real_validator_counts_newline_in_record_size_limit(self):
+        def line_with_size(record, size_including_newline):
+            encoded = json.dumps(record).encode()
+            line = encoded + b" " * (size_including_newline - len(encoded) - 1) + b"\n"
+            self.assertEqual(len(line), size_including_newline)
+            return line
+
+        accepted = line_with_size(run(id="at-limit", started_at=stamp()), schema.MAX_LINE_BYTES)
+        oversized = line_with_size(run(id="over-limit", started_at=stamp()),
+                                   schema.MAX_LINE_BYTES + 1)
+        self.segment_path().write_bytes(accepted + oversized)
+        self.real_ingestor().scan_roots()
+        self.assertIsNotNone(store.get_latest(self.conn, "s@host", "run", "at-limit"))
+        self.assertIsNone(store.get_latest(self.conn, "s@host", "run", "over-limit"))
+        rows = store.quarantine_for(self.conn, "s@host")
+        self.assertEqual([row["reason"] for row in rows], ["too_large"])
+
     # --- bounded lines ----------------------------------------------------
 
     def test_iter_lines_clips_an_overlong_line(self):
