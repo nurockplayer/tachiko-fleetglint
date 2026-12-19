@@ -51,6 +51,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.24.0
       - run: corepack enable
       - run: test ! -f ui/package.json || (cd ui && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test --run && pnpm build)
